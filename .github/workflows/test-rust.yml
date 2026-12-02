@@ -1,9 +1,6 @@
 name: LiteLLM Rust
 
 on:
-  schedule:
-    - cron: "5 8-20/3 * * 1-6"
-      timezone: America/Los_Angeles
   workflow_dispatch:
   pull_request:
     types: [opened, synchronize, reopened, labeled]

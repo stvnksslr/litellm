@@ -92,7 +92,7 @@ def _streamed_reply(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, stream=httpx.ByteStream(body.encode()))
 
 
-async def _streamed_chunks(sync_stream: bool) -> list[dict[str, object]]:
+async def _streamed_chunks(sync_stream: bool) -> list[object]:
     call_args: Final = {
         "api_base": "https://openai-like.example/v1/chat/completions",
         "headers": {},
@@ -112,7 +112,8 @@ async def _streamed_chunks(sync_stream: bool) -> list[dict[str, object]]:
 async def test_stream_keeps_unicode_line_separators_inside_the_delta(sync_stream: bool) -> None:
     chunks: Final = await _streamed_chunks(sync_stream)
 
-    assert "".join(str(chunk["text"]) for chunk in chunks) == _LINE_SEPARATED_TEXT
+    deltas: Final = tuple(chunk.choices[0].delta for chunk in chunks if isinstance(chunk, ModelResponseStream))
+    assert "".join(delta.content or "" for delta in deltas) == _LINE_SEPARATED_TEXT
 
 
 def _logging_obj(stream: bool) -> LiteLLMLogging:

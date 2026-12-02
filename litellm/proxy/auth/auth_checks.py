@@ -570,6 +570,11 @@ def is_model_cost_zero(model: str | Sequence[str] | None, llm_router: RegistryRe
                     return False
                 continue
         try:
+            if _all_skip_budget_checks(_deployments_served_for(model_name, llm_router)):
+                if zero_cost_cache is not None:
+                    zero_cost_cache[model_name] = True
+                continue
+
             model_group_info = llm_router.registry().group(model_name, include_hidden=True)
 
             if model_group_info is None:
@@ -687,6 +692,13 @@ def _deployments_served_for(model: str, llm_router: RegistryReader) -> Sequence[
         DeploymentTypedDict(**deployment)
         for deployment in registry.patterns().get_deployments_by_pattern(model=routed_group)
     )
+
+
+def _all_skip_budget_checks(deployments: Sequence[DeploymentTypedDict]) -> bool:
+    flags: Final = tuple(
+        (deployment.get("model_info") or _NO_MODEL_INFO).get("skip_budget_checks") is True for deployment in deployments
+    )
+    return bool(flags) and all(flags)
 
 
 def _has_ptu_flat_cost(deployments: Sequence[DeploymentTypedDict]) -> bool:
@@ -4917,6 +4929,64 @@ async def get_models_from_access_groups(
 
 
 _get_models_from_access_groups: Final = get_models_from_access_groups
+
+
+async def _get_listed_models_from_access_groups(
+    access_group_ids: Sequence[str],
+    prisma_client: PrismaClient | None = None,
+    user_api_key_cache: UserApiKeyCache | None = None,
+    proxy_logging_obj: ProxyLogging | None = None,
+) -> list[str]:
+    """
+    Collect model names for the /v1/models listing from unified access groups.
+
+    Uses ``listed_model_names`` when non-empty, falling back to
+    ``access_model_names`` so the listing stays in sync with access when no
+    explicit override is configured. Access checks are unaffected — they
+    continue to use :func:`_get_models_from_access_groups`.
+    """
+    if not access_group_ids:
+        return []
+
+    if prisma_client is None or user_api_key_cache is None:
+        from litellm.proxy.proxy_server import (
+            prisma_client as _prisma_client,
+        )
+        from litellm.proxy.proxy_server import (
+            proxy_logging_obj as _proxy_logging_obj,
+        )
+        from litellm.proxy.proxy_server import (
+            user_api_key_cache as _user_api_key_cache,
+        )
+
+        prisma_client = prisma_client or _prisma_client
+        user_api_key_cache = user_api_key_cache or _user_api_key_cache
+        proxy_logging_obj = proxy_logging_obj or _proxy_logging_obj
+
+    if user_api_key_cache is None:
+        return []
+
+    models: list[str] = []
+    for ag_id in access_group_ids:
+        try:
+            ag = await get_access_object(
+                access_group_id=ag_id,
+                prisma_client=prisma_client,
+                user_api_key_cache=user_api_key_cache,
+                proxy_logging_obj=proxy_logging_obj,
+            )
+            listed = getattr(ag, "listed_model_names", None) or []
+            if listed:
+                models.extend(listed)
+            else:
+                models.extend(getattr(ag, "access_model_names", []) or [])
+        except Exception:
+            verbose_proxy_logger.debug(
+                "Could not fetch access group %s for listed model names",
+                ag_id,
+            )
+
+    return list(dict.fromkeys(models))
 
 
 async def get_mcp_server_ids_from_access_groups(

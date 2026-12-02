@@ -60,6 +60,7 @@ const modelEditShape = {
   vector_store_ids: z.array(z.string()).optional(),
   tags: z.array(z.string()).optional(),
   health_check_model: z.string().nullish(),
+  skip_budget_checks: z.boolean().optional(),
   litellm_credential_name: z.string().nullish(),
   litellm_extra_params: textish,
   model_info: textish,

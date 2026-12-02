@@ -322,7 +322,7 @@ CASES: Final = (
                 "422",
                 "budget_exceeded",
                 "BudgetExceededError",
-                "ExceededBudget: End User=customer-over over budget. Spend=5.0, Budget=1.0",
+                "ExceededBudget: End User=customer-over over budget. Spend=5.0, Budget=1.0 Requested model: model-a",
             ),
             created=("new-oid",),
             added=(("team-a", "new-oid"),),

@@ -6,6 +6,7 @@ path used for OpenAI and Azure models.
 """
 
 import json
+import uuid
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import accumulate, chain, groupby
@@ -33,7 +34,11 @@ from litellm.litellm_core_utils.reasoning_effort_utils import (
     reasoning_effort_from_thinking,
     requested_reasoning_effort_or,
 )
-from litellm.llms.anthropic.common_utils import system_without_claude_code_billing_header
+from litellm.llms.anthropic.common_utils import (
+    build_anthropic_web_search_tool_result_block,
+    system_without_claude_code_billing_header,
+    web_search_result_from_source,
+)
 from litellm.llms.anthropic.messages.convertible_blocks import tool_result_text_parts
 from litellm.llms.anthropic.messages.deferred_tools import (
     DeferredToolsMode,
@@ -56,7 +61,9 @@ from litellm.llms.anthropic.messages.utils import (
     requested_reasoning_summary,
 )
 from litellm.llms.base_llm.base_utils import as_json_object
+from litellm.llms.base_llm.search.transformation import SearchResult
 from litellm.types.llms.anthropic import (
+    ANTHROPIC_HOSTED_TOOLS,
     AllAnthropicPassThroughMessageValues,
     AllAnthropicToolsValues,
     AnthropicFinishReason,
@@ -67,6 +74,7 @@ from litellm.types.llms.anthropic import (
     AnthropicMessagesRequest,
     AnthropicMessagesToolChoice,
     AnthropicResponseContentBlockRedactedThinking,
+    AnthropicResponseContentBlockServerToolUse,
     AnthropicResponseContentBlockText,
     AnthropicResponseContentBlockThinking,
     AnthropicResponseContentBlockToolUse,
@@ -476,6 +484,21 @@ class ToolSearchReplay:
 
 def _default_request_effort(deployment_effort: str | None, unset_effort: str) -> str | None:
     return unset_effort if deployment_effort is None else requested_reasoning_effort_or(None, deployment_effort)
+
+
+def web_search_call_query(item: Mapping[str, object]) -> str | None:
+    action = _output_item_mapping(item.get("action"))
+    query = action.get("query")
+    if action.get("type") not in (None, "search") or not query:
+        return None
+    return str(query)
+
+
+def _url_citations(annotations: object) -> tuple[SearchResult, ...]:
+    if not isinstance(annotations, (list, tuple)):
+        return ()
+    mapped = (web_search_result_from_source(_output_item_mapping(annotation)) for annotation in annotations)
+    return tuple(result for result in mapped if result is not None)
 
 
 class LiteLLMAnthropicToResponsesAPIAdapter:
@@ -1039,13 +1062,27 @@ class LiteLLMAnthropicToResponsesAPIAdapter:
     @staticmethod
     def translate_tool_choice_to_responses_api(
         tool_choice: AnthropicMessagesToolChoice,
-    ) -> str | dict[str, object]:
-        """Convert Anthropic tool_choice to Responses API tool_choice."""
+        tools: Sequence[Mapping[str, object]] = (),
+    ) -> str | Mapping[str, object]:
+        """Convert Anthropic tool_choice to Responses API tool_choice.
+
+        A forced choice naming Anthropic's hosted web search must resolve to the
+        hosted Responses tool the translated tools carry, because
+        ``translate_tools_to_responses_api`` replaced that tool definition -
+        emitting a function choice for it would name a tool that is no longer
+        in the request.
+        """
         tc_type: Final = tool_choice.get("type")
         if tc_type == "any":
             return "required"
         elif tc_type == "tool":
-            return {"type": "function", "name": tool_choice.get("name", "")}
+            name = tool_choice.get("name", "")
+            web_search: Final = next(
+                (tool for tool in tools if tool.get("name") == name and _is_web_search_tool(tool)), None
+            )
+            if web_search is not None:
+                return {"type": _web_search_tool(web_search)["type"]}
+            return {"type": "function", "name": name}
         elif tc_type == "none":
             return "none"
         return "auto"
@@ -1295,7 +1332,7 @@ class LiteLLMAnthropicToResponsesAPIAdapter:
         tool_choice: Final = anthropic_request.get("tool_choice")
         if tool_choice:
             responses_kwargs["tool_choice"] = self.translate_tool_choice_to_responses_api(
-                cast(AnthropicMessagesToolChoice, tool_choice)
+                cast(AnthropicMessagesToolChoice, tool_choice), request_tools
             )
 
         translations: Final = (
@@ -1341,6 +1378,39 @@ class LiteLLMAnthropicToResponsesAPIAdapter:
     # Response translation: Responses API -> Anthropic                    #
     # ------------------------------------------------------------------ #
 
+    @staticmethod
+    def _web_search_call_blocks(item: Mapping[str, object]) -> tuple[dict[str, object], ...]:
+        """``server_tool_use`` plus an empty ``web_search_tool_result`` for one search call.
+
+        The Responses API reports citations on the final message rather than per call, so
+        results are attached afterwards by ``_attach_citations_to_last_search_result``.
+        """
+        query: Final = web_search_call_query(item)
+        if query is None:
+            return ()
+        call_id: Final = str(item.get("id") or f"srvtoolu_{uuid.uuid4().hex}")
+        return (
+            AnthropicResponseContentBlockServerToolUse(
+                type="server_tool_use", id=call_id, name=ANTHROPIC_HOSTED_TOOLS.WEB_SEARCH.value, input={"query": query}
+            ).model_dump(),
+            dict(build_anthropic_web_search_tool_result_block(tool_use_id=call_id, results=())),
+        )
+
+    @staticmethod
+    def _attach_citations_to_last_search_result(
+        content: list[dict[str, object]], citations: tuple[SearchResult, ...]
+    ) -> None:
+        last_result_index: Final = next(
+            (i for i in reversed(range(len(content))) if content[i].get("type") == "web_search_tool_result"), None
+        )
+        if last_result_index is None or not citations:
+            return
+        content[last_result_index] = dict(
+            build_anthropic_web_search_tool_result_block(
+                tool_use_id=str(content[last_result_index].get("tool_use_id")), results=citations
+            )
+        )
+
     def translate_response(
         self,
         response: ResponsesAPIResponse,
@@ -1354,13 +1424,17 @@ class LiteLLMAnthropicToResponsesAPIAdapter:
         refusal_text: Final = responses_output_refusal_text(
             cast(Iterable[object], response.output)  # cast-ok: output items re-validated per item
         )
+        citations: Final[list[SearchResult]] = []
 
         for item in map(_output_item_mapping, response.output):
             item_type = item.get("type")
-            if item_type == "message":
+            if item_type == "web_search_call":
+                content.extend(self._web_search_call_blocks(item))
+            elif item_type == "message":
                 for part in filter(None, map(as_str_mapping, iter_items(item.get("content") or ()))):
                     part_type = part.get("type")
                     if part_type == "output_text":
+                        citations.extend(_url_citations(part.get("annotations")))
                         content.append(
                             AnthropicResponseContentBlockText(
                                 type="text", text=str(part.get("text") or "")
@@ -1405,6 +1479,7 @@ class LiteLLMAnthropicToResponsesAPIAdapter:
                     ).model_dump(exclude_none=True)
                 )
                 stop_reason = "tool_use"
+        self._attach_citations_to_last_search_result(content, tuple(citations))
         if response.status == "incomplete":
             stop_reason = "max_tokens"
         elif refusal_text is not None:

@@ -16,6 +16,7 @@ pub struct AccessGroup {
     access_group_name: String,
     description: Option<String>,
     access_model_names: Vec<String>,
+    listed_model_names: Vec<String>,
     access_mcp_server_ids: Vec<String>,
     mcp_tool_permissions: Option<RawJson>,
     access_agent_ids: Vec<String>,

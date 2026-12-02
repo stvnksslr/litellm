@@ -106,7 +106,7 @@ def _optional_attr_sequence(obj: object, name: str) -> Sequence[object]:
     return value if value else ()
 
 
-def _is_blank_delta(chunk: "ModelResponseStream") -> bool:
+def _is_blank_delta(chunk: "ModelResponseStream", ignore_whitespace_text: bool = False) -> bool:
     from litellm.llms.anthropic.common_utils import is_empty_unsigned_thinking_block
     from litellm.llms.anthropic.messages.native.utils import refusal_reply_text
 
@@ -116,7 +116,8 @@ def _is_blank_delta(chunk: "ModelResponseStream") -> bool:
     delta: Final = choice.delta
     if getattr(delta, "tool_calls", None):
         return False
-    if getattr(delta, "content", None):
+    content: Final = getattr(delta, "content", None)
+    if content and not (ignore_whitespace_text and not content.strip()):
         return False
     if refusal_reply_text(delta):
         return False
@@ -1034,6 +1035,10 @@ class AnthropicStreamWrapper(AdapterCompletionStreamWrapper):
                         return self.chunk_queue.popleft()
                     continue
 
+                if self.current_content_block_type == "tool_use" and _is_blank_delta(
+                    chunk, ignore_whitespace_text=True
+                ):
+                    continue
                 should_start_new_block = self._should_start_new_content_block(chunk)
                 is_opening_first_block = self.sent_content_block_start is False
                 if is_opening_first_block and _is_blank_delta(chunk):
@@ -1266,6 +1271,10 @@ class AnthropicStreamWrapper(AdapterCompletionStreamWrapper):
                         return self.chunk_queue.popleft()
                     continue
 
+                if self.current_content_block_type == "tool_use" and _is_blank_delta(
+                    chunk, ignore_whitespace_text=True
+                ):
+                    continue
                 should_start_new_block = self._should_start_new_content_block(chunk)
                 is_opening_first_block = self.sent_content_block_start is False
                 if is_opening_first_block and _is_blank_delta(chunk):

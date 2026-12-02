@@ -842,6 +842,8 @@ _ANTHROPIC_TOOL_KEYS_MAPPED_BY_BRIDGE: Final = frozenset(
         "eager_input_streaming",
         "custom",
         "defer_loading",
+        "allowed_callers",
+        "input_examples",
     )
 )
 

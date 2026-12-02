@@ -15,6 +15,7 @@ from litellm.llms.anthropic.common_utils import (
     fill_empty_tool_use_id,
     flatten_unencrypted_web_search_results_in_anthropic_messages,
     normalize_anthropic_tool_use_id,
+    repair_nameless_tool_use_blocks_in_anthropic_messages,
     sanitize_tool_use_ids_in_anthropic_messages,
     strip_empty_content_blocks_from_anthropic_messages,
 )
@@ -275,7 +276,9 @@ def normalize_native_messages(
     stripped: Final = strip_empty_content_blocks_from_anthropic_messages(messages)
     rename: Final = normalize_anthropic_tool_use_id if rewrites_tool_use_ids else fill_empty_tool_use_id
     return flatten_unencrypted_web_search_results_in_anthropic_messages(
-        sanitize_tool_use_ids_in_anthropic_messages(stripped, rename)
+        repair_nameless_tool_use_blocks_in_anthropic_messages(
+            sanitize_tool_use_ids_in_anthropic_messages(stripped, rename)
+        )
     )
 
 

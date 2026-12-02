@@ -566,6 +566,29 @@ const ModelInfoEditForm: React.FC<ModelInfoEditFormProps> = ({
             )}
 
             {isEditing ? (
+              <FormField
+                control={form.control}
+                name="skip_budget_checks"
+                label={
+                  <>
+                    Skip budget checks
+                    <Hint text="Admit requests to this model even when the caller is over budget. Spend is still tracked; only the pre-call budget limit is bypassed for this model." />
+                  </>
+                }
+                orientation="horizontal"
+              >
+                {({ id, value, onChange, onBlur }) => (
+                  <Switch id={id} onBlur={onBlur} checked={Boolean(value)} onCheckedChange={onChange} />
+                )}
+              </FormField>
+            ) : (
+              <div>
+                <FieldLabel>Skip budget checks</FieldLabel>
+                <Display>{localModelData.model_info?.skip_budget_checks ? "Enabled" : "Disabled"}</Display>
+              </div>
+            )}
+
+            {isEditing ? (
               <>
                 <FormField
                   control={form.control}

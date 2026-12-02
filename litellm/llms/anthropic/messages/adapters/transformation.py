@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, TypeAlias, Type
 from pydantic import JsonValue, TypeAdapter
 
 import litellm
+from litellm._logging import verbose_logger
 from litellm._uuid import uuid
 from litellm.litellm_core_utils.core_helpers import (
     as_object_list,
@@ -159,6 +160,7 @@ from litellm.litellm_core_utils.prompt_templates.factory import (
     THOUGHT_SIGNATURE_SEPARATOR,
     convert_to_anthropic_tool_invoke,
 )
+from litellm.litellm_core_utils.prompt_templates.json_schema_utils import drop_non_python_regex_patterns
 from litellm.litellm_core_utils.prompt_templates.prompt_cache_breakpoint_utils import (
     with_prompt_cache_breakpoint,
 )
@@ -359,6 +361,21 @@ def _chat_tool_param(
     if keeps_deferral and is_deferred(as_str_mapping(tool) or {}):
         return {**tool_param, "defer_loading": True}
     return tool_param
+
+
+def _model_supports_web_search_options(model: str | None) -> bool:
+    """Whether reducing an Anthropic web search tool to ``web_search_options`` is useful.
+
+    Azure declares ``web_search_options`` supported for every deployment
+    (``azure/chat/gpt_transformation.py``), so an ungated ``{}`` is forwarded to
+    backends that reject it. Only providers that actually map the param -
+    Gemini, Bedrock Nova, xAI, Perplexity - are flagged in the model map.
+    """
+    from litellm.utils import supports_web_search
+
+    if not model:
+        return False
+    return supports_web_search(model=model)
 
 
 class AnthropicAdapter:
@@ -979,6 +996,10 @@ class LiteLLMAnthropicMessagesAdapter:
         # merged into the OpenAI function `parameters` schema below, or it
         # overwrites the real parameters.type ("object") and the provider
         # rejects the request. See #30557.
+        anthropic_only_tool_params: Final = (
+            "allowed_callers",
+            "input_examples",
+        )
         mapped_tool_params: Final = [
             "name",
             "input_schema",
@@ -989,6 +1010,7 @@ class LiteLLMAnthropicMessagesAdapter:
             "type",
             "eager_input_streaming",
             "defer_loading",
+            *anthropic_only_tool_params,
         ]
 
         for idx, tool in enumerate(json_copy_or_original(tool) for tool in tools):
@@ -1018,7 +1040,7 @@ class LiteLLMAnthropicMessagesAdapter:
                 name=truncated_name,
             )
             if "input_schema" in tool:
-                function_chunk["parameters"] = tool["input_schema"]
+                function_chunk["parameters"] = dict(drop_non_python_regex_patterns(tool["input_schema"]))
             if "description" in tool:
                 function_chunk["description"] = tool["description"]
             if "strict" in tool:
@@ -1244,7 +1266,7 @@ class LiteLLMAnthropicMessagesAdapter:
             else:
                 regular_tools.append(cast(AllAnthropicToolsValues, tool))
 
-        if web_search_tools:
+        if web_search_tools and _model_supports_web_search_options(new_kwargs.get("model")):
             new_kwargs["web_search_options"] = {}
 
         if not regular_tools:
@@ -1590,7 +1612,6 @@ class LiteLLMAnthropicMessagesAdapter:
         """
         # Debug: Processing Anthropic message request
         tool_name_mapping: dict[str, str] = {}
-
         messages_list: Final[list[AllAnthropicPassThroughMessageValues]] = cast(
             list[AllAnthropicPassThroughMessageValues],
             anthropic_message_request["messages"],
@@ -1810,16 +1831,26 @@ class LiteLLMAnthropicMessagesAdapter:
                         tool_name_mapping.get(truncated_name, truncated_name) if tool_name_mapping else truncated_name
                     )
 
+                    try:
+                        tool_input = parse_tool_call_arguments(
+                            tool_call.function.arguments,
+                            tool_name=original_name,
+                            context="Anthropic pass-through adapter",
+                        )
+                    except ValueError:
+                        verbose_logger.warning(
+                            "Dropping tool_use block for '%s': arguments are unparseable JSON, "
+                            "the model was cut off mid-call. Arguments: %.200s",
+                            original_name,
+                            tool_call.function.arguments,
+                        )
+                        continue
                     tool_use_block = AnthropicResponseContentBlockToolUse.model_validate(
                         {
                             "type": "tool_use",
                             "id": _tool_use_id(tool_call.id),
                             "name": original_name,
-                            "input": parse_tool_call_arguments(
-                                tool_call.function.arguments,
-                                tool_name=original_name,
-                                context="Anthropic pass-through adapter",
-                            ),
+                            "input": tool_input,
                         }
                     )
                     # Add provider_specific_fields if signature is present
@@ -1828,6 +1859,10 @@ class LiteLLMAnthropicMessagesAdapter:
                     new_content.append(tool_use_block.model_dump(exclude_none=True))
 
         return new_content
+
+    @staticmethod
+    def _count_openai_tool_calls(choices: list[Choices]) -> int:
+        return sum(len(choice.message.tool_calls or []) for choice in choices)
 
     def _translate_openai_finish_reason_to_anthropic(self, openai_finish_reason: str) -> AnthropicFinishReason:
         if openai_finish_reason == "stop":
@@ -1971,6 +2006,10 @@ class LiteLLMAnthropicMessagesAdapter:
             None,
         )
 
+        dropped_truncated_tool_call = self._count_openai_tool_calls(cast(list[Choices], response.choices)) > sum(
+            1 for block in anthropic_content if block.get("type") == "tool_use"
+        )
+
         if polyfill_result is not None and polyfill_result.compaction_block is not None:
             anthropic_content.insert(0, polyfill_result.compaction_block)
 
@@ -1981,8 +2020,10 @@ class LiteLLMAnthropicMessagesAdapter:
             if response.choices and anthropic_stop_reason(response.choices[0].message) == "pause_turn"
             else self._translate_openai_finish_reason_to_anthropic(openai_finish_reason=openai_finish_reason)
         )
-        anthropic_finish_reason: Final = (
-            "compaction"
+        anthropic_finish_reason: Final[AnthropicFinishReason] = (
+            "max_tokens"
+            if dropped_truncated_tool_call
+            else "compaction"
             if len(anthropic_content) == 1 and anthropic_content[0].get("type") == "compaction"
             else "refusal"
             if refusal_text is not None and translated_finish_reason != "max_tokens"

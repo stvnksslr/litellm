@@ -1,31 +1,33 @@
-# Fork patch manifest (delta vs upstream v1.113.5, `v1.113.5..HEAD`)
+# Fork patch manifest (delta vs upstream v1.114.0, `v1.114.0..HEAD`)
 
-Line numbers are approximate as of the v1.113.5 rollup; for added files `L1-L<n>` is the full file. Roughly 70% of the diff is tests
+130 files changed, 6460 insertions(+), 680 deletions(-)
+
+Line numbers are approximate as of the v1.114.0 rollup; for added files `L1-L<n>` is the full file. Roughly 70% of the diff is tests
 
 ## Agentic coding clients on the proxy (/v1/messages bridge)
 
-- `litellm/llms/anthropic/messages/adapters/transformation.py` L11, L160, L362-L376: imports for upstream `drop_non_python_regex_patterns` (in `json_schema_utils` since v1.110.0); `_model_supports_web_search_options` gates the web_search -> `web_search_options` reduction to models that map it, since upstream sets it unconditionally and some targets list it as unsupported
-- `litellm/llms/anthropic/messages/adapters/transformation.py` L989-L992, L1003, L1033: keep the Anthropic-only tool keys `allowed_callers` and `input_examples` out of the function parameters (upstream now maps `defer_loading` itself, but still merges other unknown keys into parameters), and sanitize each tool `input_schema` with upstream `drop_non_python_regex_patterns`, which upstream only applies for provider `openai`, so hosted_vllm and Model Garden targets of the bridge need this call
-- `litellm/llms/anthropic/messages/adapters/transformation.py` L1257: a web_search tool becomes `web_search_options` only when the model supports it
-- `litellm/llms/anthropic/messages/adapters/transformation.py` L1729-L1742, L1748, L1758-L1761: parse each tool call's arguments and drop a call whose arguments are cut off mid-string (upstream's repair only closes brackets and raises there); `_count_openai_tool_calls`
-- `litellm/llms/anthropic/messages/adapters/transformation.py` L1904-L1907, L1918-L1921: a dropped tool call maps the stop reason to `max_tokens`
-- `litellm/proxy/guardrails/anthropic_sse.py` L19, L55, L219-L228, L240, L243-L244: `_require_parseable_tool_calls` checks the rewritten and source responses before a guardrail rebuilds a stream, so a tool input that is not JSON still fails the rebuild (and a failed stream still gets its upstream error alone) instead of the adapter silently dropping that tool call. Upstream's own guardrail tests fail without it
-- `litellm/llms/anthropic/messages/adapters/handler.py` L35, L40-L45, L78, L603-L610: imports, and `_drops_anthropic_tool`
-- `litellm/llms/anthropic/messages/adapters/handler.py` L965-L984: strip Anthropic server-side tools (`code_execution`, `web_fetch`, `tool_search_tool`) from the forwarded tools for every target, and the client-executed `bash`, `text_editor` and `memory` tools only when upstream's `is_claude_tool_target` says the target is not Claude; drop a dangling `tool_choice`/`parallel_tool_calls` when no tool is left. This is the only hosted-tool filter on the chat path
-- `litellm/llms/anthropic/messages/adapters/handler.py` L1045-L1050: apply model-garden reasoning overrides then GLM classifier overrides before routing
-- `litellm/llms/anthropic/messages/native/handler.py` L41, L57, L72, L150-L186: `_declares_responses_endpoint` / `_deployment_supports_responses_api` from model_info, base_model or model cost
-- `litellm/llms/anthropic/messages/native/handler.py` L256, L260-L267, L280-L285, L1018: `_should_route_to_responses_api` takes the request `tools` and routes a hosted web search to the Responses API when the deployment serves it (upstream only routes `openai`, prefix-strip cases and xAI there). It keeps upstream's positional signature and its `_BridgeTarget` call site
-- `litellm/llms/anthropic/messages/responses_adapters/transformation.py` L9, L36-L40, L63, L65, L76, L484-L498, L1330-L1362, L1376, L1380-L1382, L1386, L1431: hosted web-search helpers (`web_search_call_query`, `_url_citations`) on top of upstream's `_output_item_mapping`; `translate_response` keeps upstream's unified output loop and adds a `web_search_call` branch emitting server_tool_use -> web_search_tool_result, with url citations from the final message attached to the last search result
-- `litellm/llms/anthropic/messages/responses_adapters/transformation.py` L1060-L1069, L1074-L1080, L1286: Responses-API `tool_choice` conversion resolves a forced hosted web_search choice to upstream's `_web_search_tool` type using the request tool list
+- `litellm/llms/anthropic/messages/adapters/transformation.py` L11, L163, L366-L380: imports for upstream `drop_non_python_regex_patterns` (in `json_schema_utils` since v1.110.0); `_model_supports_web_search_options` gates the web_search -> `web_search_options` reduction to models that map it, since upstream sets it unconditionally and some targets list it as unsupported
+- `litellm/llms/anthropic/messages/adapters/transformation.py` L999-L1002, L1013, L1043: keep the Anthropic-only tool keys `allowed_callers` and `input_examples` out of the function parameters (upstream now maps `defer_loading` itself, but still merges other unknown keys into parameters), and sanitize each tool `input_schema` with upstream `drop_non_python_regex_patterns`, which upstream only applies for provider `openai`, so hosted_vllm and Model Garden targets of the bridge need this call
+- `litellm/llms/anthropic/messages/adapters/transformation.py` L1269: a web_search tool becomes `web_search_options` only when the model supports it
+- `litellm/llms/anthropic/messages/adapters/transformation.py` L1834-L1847, L1853, L1863-L1866: parse each tool call's arguments and drop a call whose arguments are cut off mid-string (upstream's repair only closes brackets and raises there); `_count_openai_tool_calls`
+- `litellm/llms/anthropic/messages/adapters/transformation.py` L2009-L2012, L2023-L2026: a dropped tool call maps the stop reason to `max_tokens`
+- `litellm/proxy/guardrails/anthropic_sse.py` L19, L55, L448-L457, L469, L472-L473: `_require_parseable_tool_calls` checks the rewritten and source responses before a guardrail rebuilds a stream, so a tool input that is not JSON still fails the rebuild (and a failed stream still gets its upstream error alone) instead of the adapter silently dropping that tool call. Upstream's own guardrail tests fail without it
+- `litellm/llms/anthropic/messages/adapters/handler.py` L37, L42-L47, L81, L577-L584: imports, and `_drops_anthropic_tool`
+- `litellm/llms/anthropic/messages/adapters/handler.py` L950-L969: strip Anthropic server-side tools (`code_execution`, `web_fetch`, `tool_search_tool`) from the forwarded tools for every target, and the client-executed `bash`, `text_editor` and `memory` tools only when upstream's `is_claude_tool_target` says the target is not Claude; drop a dangling `tool_choice`/`parallel_tool_calls` when no tool is left. This is the only hosted-tool filter on the chat path
+- `litellm/llms/anthropic/messages/adapters/handler.py` L1031-L1036: apply model-garden reasoning overrides then GLM classifier overrides before routing
+- `litellm/llms/anthropic/messages/native/handler.py` L41, L57, L72, L151-L187: `_declares_responses_endpoint` / `_deployment_supports_responses_api` from model_info, base_model or model cost
+- `litellm/llms/anthropic/messages/native/handler.py` L257, L261-L268, L281-L286, L1024: `_should_route_to_responses_api` takes the request `tools` and routes a hosted web search to the Responses API when the deployment serves it (upstream only routes `openai`, prefix-strip cases and xAI there). It keeps upstream's positional signature and its `_BridgeTarget` call site
+- `litellm/llms/anthropic/messages/responses_adapters/transformation.py` L9, L37-L41, L64, L66, L77, L489-L503, L1381-L1413, L1427, L1431-L1433, L1437, L1482: hosted web-search helpers (`web_search_call_query`, `_url_citations`) on top of upstream's `_output_item_mapping`; `translate_response` keeps upstream's unified output loop and adds a `web_search_call` branch emitting server_tool_use -> web_search_tool_result, with url citations from the final message attached to the last search result
+- `litellm/llms/anthropic/messages/responses_adapters/transformation.py` L1065-L1074, L1079-L1085, L1335: Responses-API `tool_choice` conversion resolves a forced hosted web_search choice to upstream's `_web_search_tool` type using the request tool list
 - `litellm/llms/anthropic/messages/responses_adapters/streaming_iterator.py` L21-L24, L32, L39-L44, L51-L52, L187-L188: web-search imports and state on the wrapper
 - `litellm/llms/anthropic/messages/responses_adapters/streaming_iterator.py` L283-L326, L412-L415, L528-L530, L609: record search sources from citations; queue `server_tool_use` + paired `web_search_tool_result` blocks, the latter at response completion
-- `litellm/llms/anthropic/common_utils.py` L9, L66, L158-L182: `web_search_result_from_source` maps a Responses citation or search source to upstream's `SearchResult`, and `build_anthropic_web_search_tool_result_block` delegates to upstream's `WebSearchTransformation.build_web_search_tool_result_block`. Only the Responses bridge calls them
+- `litellm/llms/anthropic/common_utils.py` L9, L67, L163-L187: `web_search_result_from_source` maps a Responses citation or search source to upstream's `SearchResult`, and `build_anthropic_web_search_tool_result_block` delegates to upstream's `WebSearchTransformation.build_web_search_tool_result_block`. Only the Responses bridge calls them
 - `litellm/types/llms/anthropic.py` L899-L922: `is_anthropic_hosted_tool_type` (server-side tools only) and `is_anthropic_client_executed_tool_type`, used by the chat bridge handler (`is_anthropic_web_search_tool` comes from upstream's `adapters/transformation.py`)
 - `litellm/llms/anthropic/messages/adapters/streaming_iterator.py` L109, L119-L120, L1038-L1041, L1274-L1277: while a tool_use block is open, skip whitespace-only text chunks. Qwen streams `"\n"` between parallel tool calls before the previous call's closing `}`, which used to open a nameless tool_use that every later Claude turn on that history rejects
-- `litellm/llms/anthropic/common_utils.py` L2679-L2765: `repair_nameless_tool_use_blocks_in_anthropic_messages` heals histories already poisoned by that bug. A nameless tool_use is dropped with its tool_result in the next user turn, or renamed `unknown_tool` when dropping would empty either message
+- `litellm/llms/anthropic/common_utils.py` L2860-L2946: `repair_nameless_tool_use_blocks_in_anthropic_messages` heals histories already poisoned by that bug. A nameless tool_use is dropped with its tool_result in the next user turn, or renamed `unknown_tool` when dropping would empty either message
 - `litellm/llms/anthropic/messages/native/utils.py` L18, L279-L281: `normalize_native_messages` runs the repair after tool_use id normalization. `prepare_native_messages` calls it at both `/v1/messages` entry points before any bridge dispatch, and it also feeds the OpenAI and Vertex count_tokens paths and `convertible_blocks`
 - `litellm/llms/openai_like/chat/handler.py` L22-L25, L69, L109: stream via `OpenAIChatCompletionStreamingHandler` over upstream's `aiter_sse_lines`/`iter_sse_lines` splitter so `reasoning_content` deltas and mid-stream errors surface
-- `litellm/litellm_core_utils/token_counter.py` L821-L822: `allowed_callers` and `input_examples` count as mapped Anthropic tool keys, because the fork's bridge strips them instead of merging them into the function parameters. Upstream's `test_token_counter_counts_anthropic_tools_as_sent_to_chat_template_families` holds the counter and the bridge to the same shape
+- `litellm/litellm_core_utils/token_counter.py` L845-L846: `allowed_callers` and `input_examples` count as mapped Anthropic tool keys, because the fork's bridge strips them instead of merging them into the function parameters. Upstream's `test_token_counter_counts_anthropic_tools_as_sent_to_chat_template_families` holds the counter and the bridge to the same shape
 
 ## GPT-5.x family enablement
 
@@ -33,22 +35,22 @@ Line numbers are approximate as of the v1.113.5 rollup; for added files `L1-L<n>
 
 ## Spend accuracy
 
-- `litellm/proxy/hooks/proxy_track_cost_callback.py` L40, L679-L693, L802-L807: `_resolve_failure_log_model` fills model on failed spend logs from `get_model_from_request` route resolver
+- `litellm/proxy/hooks/proxy_track_cost_callback.py` L46, L724-L738, L849-L854: `_resolve_failure_log_model` fills model on failed spend logs from `get_model_from_request` route resolver
 - `litellm/proxy/auth/auth_exception_handler.py` L26, L36-L39, L198-L228, L288-L290: `_append_requested_model_to_budget_error` appends requested model to BudgetExceededError message. It reads upstream's normalized `request_context`, so a non-object request body cannot crash the auth error path
 
 ## Budget controls
 
-- `litellm/proxy/auth/auth_checks.py` L574-L578, L698-L704: a model group whose every deployment sets `model_info.skip_budget_checks: true` counts as budget-free inside upstream's `is_model_cost_zero`, so an over-budget caller is admitted on it while its real price is still billed to spend. Upstream has no equivalent: zero prices would admit the caller but log $0, and per-model budgets cannot cover org, project, tag or global budgets. Because every upstream budget gate asks `is_model_cost_zero`, this one condition reaches the JWT, virtual-key, centralized and custom-auth paths, the guardrail tag-budget path and the router-time fallback budget check without touching any of them. A flagged model that is only reachable through a team-scoped deployment's public name is not found without the team, so those requests are budget-checked as usual (fails closed). A team that has its own unflagged copy of a flagged shared model name is waived too, the same blind spot upstream's zero-cost waiver has
-- `litellm/proxy/auth/auth_checks.py` L4970-L5027: `_get_listed_models_from_access_groups` (see Model discovery)
+- `litellm/proxy/auth/auth_checks.py` L577-L581, L701-L707: a model group whose every deployment sets `model_info.skip_budget_checks: true` counts as budget-free inside upstream's `is_model_cost_zero`, so an over-budget caller is admitted on it while its real price is still billed to spend. Upstream has no equivalent: zero prices would admit the caller but log $0, and per-model budgets cannot cover org, project, tag or global budgets. Because every upstream budget gate asks `is_model_cost_zero`, this one condition reaches the JWT, virtual-key, centralized and custom-auth paths, the guardrail tag-budget path and the router-time fallback budget check without touching any of them. A flagged model that is only reachable through a team-scoped deployment's public name is not found without the team, so those requests are budget-checked as usual (fails closed). A team that has its own unflagged copy of a flagged shared model name is waived too, the same blind spot upstream's zero-cost waiver has
+- `litellm/proxy/auth/auth_checks.py` L5019-L5076: `_get_listed_models_from_access_groups` (see Model discovery)
 
 ## Vertex Model Garden coding models
 
-- `litellm/litellm_core_utils/prompt_templates/common_utils.py` L1665-L1700: `merge_system_messages_to_front` folds every system message into one leading text-only message. Upstream's `merge_consecutive_system_messages(system_messages_first(...))` is not a substitute: it keeps image parts and empty text in the system content and leaves a `developer` message as a second instruction message, while Vertex MaaS takes one leading system message
+- `litellm/litellm_core_utils/prompt_templates/common_utils.py` L1724-L1759: `merge_system_messages_to_front` folds every system message into one leading text-only message. Upstream's `merge_consecutive_system_messages(system_messages_first(...))` is not a substitute: it keeps image parts and empty text in the system content and leaves a `developer` message as a second instruction message, while Vertex MaaS takes one leading system message
 - `litellm/llms/vertex_ai/vertex_ai_partner_models/main.py` L13-L16, L266: merge system messages on partner-models dispatch
 - `litellm/llms/vertex_ai/vertex_model_garden/main.py` L20, L25-L27, L30, L134-L136: merge system messages on model garden route
 - `litellm/llms/vertex_ai/vertex_model_garden/transformation.py` L1-L13: new `VertexAIModelGardenOpenAIConfig`, declares `reasoning_effort` on top of `VertexAILlama3Config`. Upstream reaches the same result when every Model Garden deployment sets `allowed_openai_params: [reasoning_effort]`, so this can go once the deployments carry that
-- `litellm/utils.py` L10733-L10738: `ProviderConfigManager` returns model-garden config for `openai/` Vertex prefix, which `get_supported_openai_params` picks up before its own provider branches
-- `litellm/utils.py` L5832-L5844: drop `stream_options` in `pre_process_non_default_params` unless `stream is True`; keeps only what upstream's `normalize_responses_api_stream_options` forwards so the Responses bridge contract holds
+- `litellm/utils.py` L11003-L11008: `ProviderConfigManager` returns model-garden config for `openai/` Vertex prefix, which `get_supported_openai_params` picks up before its own provider branches
+- `litellm/utils.py` L6046-L6058: drop `stream_options` in `pre_process_non_default_params` unless `stream is True`; keeps only what upstream's `normalize_responses_api_stream_options` forwards so the Responses bridge contract holds
 - `litellm/llms/anthropic/messages/adapters/model_garden_reasoning.py` L1-L91: new, Qwen/GLM family detection; Qwen gets `chat_template_kwargs.enable_thinking: false` and effort mapped to low/medium/xhigh; GLM defaults to `low`, requested tier collapsed to low/high. Both replace a summary-wrapped effort with a plain tier. The family match takes any `vertex_ai` or `hosted_vllm` model whose name contains `qwen` or `glm`, MaaS Qwen included
 - `litellm/llms/anthropic/messages/adapters/claude_code_classifier.py` L1-L43: new, detect classifier request by `</block>` stop sequence; floor GLM `max_tokens` at 4096
 
@@ -57,20 +59,28 @@ Line numbers are approximate as of the v1.113.5 rollup; for added files `L1-L<n>
 Typed-decision models on Vertex AI dedicated endpoints serve through upstream's decisions API (`POST /v1/systemone`), which validates the request, enforces key and team model access, and prices the answer. The route is keyed on the LiteLLM model group (the `VertexAIModelSet` name), so the serving model can change without gateway changes. A deployment looks like `model: vertex_ai/openai/decider` with `api_base` set to the endpoint's `.../invoke/v1` URL; set `model_info.mode: decisions` so health checks send a decisions request
 
 - `litellm/llms/vertex_ai/decisions/transformation.py` L1-L37: new `VertexAIDecisionsConfig`, upstream's TypeSafe wire format (which the decider container speaks) with no default `api_base` or env fallback, and a Google OAuth token from the deployment's `vertex_credentials`/`vertex_project` as the bearer unless an `api_key` is set. The token source is injectable
-- `litellm/utils.py` L10493-L10498, L11060, L11071: `ProviderConfigManager.get_provider_decisions_config` returns it for `LlmProviders.VERTEX_AI` through upstream's provider table, via a lazy-import factory
+- `litellm/utils.py` L10763-L10768, L11330, L11341: `ProviderConfigManager.get_provider_decisions_config` returns it for `LlmProviders.VERTEX_AI` through upstream's provider table, via a lazy-import factory
 - `tests/unit/decisions/test_main.py` L2087: `vertex_ai` joins the providers exempt from shipping an `evaluation`-mode cost map row, like `hosted_vllm`, since decider endpoints are self-hosted and have no catalog entry
 
 ## Model discovery and access groups
 
-- `litellm/proxy/utils.py` L10718-L10722, L10870-L10874, L10878-L10887, L10902-L10904: team with access groups bounded to `_get_listed_models_from_access_groups`; no fall-through to all proxy models. v1.108.0 split `_get_access_group_models` into an `_AccessGroupModels(team, key)` pair and only adds team-group models to a key whose model check is skipped (`config` or `all-team-models`). The fork keeps that rule for keys and keeps its own team rule, so a team whose model list is empty but which has access groups is still restricted to its groups plus the key's groups
-- `litellm/proxy/auth/auth_checks.py` L4970-L5027: `_get_listed_models_from_access_groups` reads `listed_model_names` from team/key access groups
+- `litellm/proxy/utils.py` L11056-L11060, L11210-L11214, L11218-L11227, L11240-L11242: team with access groups bounded to `_get_listed_models_from_access_groups`; no fall-through to all proxy models. v1.108.0 split `_get_access_group_models` into an `_AccessGroupModels(team, key)` pair and only adds team-group models to a key whose model check is skipped. v1.114.0 dropped stored `config` as a skip (#57149), so only `all-team-models` remains. The fork keeps its own team rule, so a team whose model list is empty but which has access groups is still restricted to its groups plus the key's groups
+- `litellm/proxy/auth/auth_checks.py` L5019-L5076: `_get_listed_models_from_access_groups` reads `listed_model_names` from team/key access groups
 - `litellm/proxy/auth/model_checks.py` L302-L307, L320: strip the `no-default-models` sentinel from the granted list
 - `litellm/models/access_group.py` L19: `listed_model_names` field on access group table model
 - `litellm/types/access_group.py` L11, L25, L47: `listed_model_names` on create/update request and response models. It is required on the response model, which is why upstream dashboard test fixtures carry it
-- `litellm/proxy/management_endpoints/access_group_endpoints.py` L687, L788: wire field through create/update handlers
-- `litellm/proxy/schema.prisma` L1891, `litellm/schema.prisma` L1891: `listed_model_names String[]` column, identical in all three schema copies (`litellm/proxy-extras/litellm_proxy_extras/schema.prisma` included, upstream CI checks they match)
+- `litellm/proxy/management_endpoints/access_group_endpoints.py` L600, L690: wire field through create/update handlers
+- `litellm/proxy/schema.prisma` L1917, `litellm/schema.prisma` L1917: `listed_model_names String[]` column, identical in all three schema copies (`litellm/proxy-extras/litellm_proxy_extras/schema.prisma` included, upstream CI checks they match)
 - `litellm/proxy-extras/litellm_proxy_extras/migrations/20260715120000_add_listed_model_names_to_access_group_table/migration.sql` L1-L3: matching migration
 - `litellm/rust/crates/repositories/src/access_group/queries/find_access_group.sql`, `queries.rs`, and the matching `.sqlx/` offline query cache: select `listed_model_names` so upstream's `RustAccessGroupRepository` preserves it on Postgres reads
+
+## Cache invalidation for access groups and team aliases
+
+- `litellm/proxy/auth/auth_checks.py` L4034: `delete_cache_access_object` evicts the access-group cache key locally and broadcasts it through `evict_and_broadcast`, so peer workers drop stale access-group objects instead of only the handling worker (#58362)
+- `litellm/proxy/management_endpoints/access_group_endpoints.py` L543-L560, L600, L614-L630, L690, L729-L791: create, update and delete collect affected team aliases and assigned key ids inside the transaction and evict plus broadcast the access-group, team-alias and key cache keys in one batch through `_evict_cached_assignments`; removes the old per-row cache patch helpers (#58362)
+- `litellm/proxy/management_helpers/access_group_team_sync.py` L130-L138: `invalidate_access_group_caches` evicts locally and shared, then broadcasts every access-group key in one pipelined batch
+- `litellm/proxy/management_helpers/access_group_key_sync.py` L39, L42, L99-L103: moved-group invalidation delegates to `invalidate_access_group_caches`, and `delete_cache_access_object` stays re-exported
+- `litellm/proxy/management_endpoints/team_endpoints.py` L3229-L3233: `update_team` evicts and broadcasts the old team-alias cache key when a team is renamed
 
 ## Dashboard (litellm/ui/litellm-dashboard)
 
@@ -94,7 +104,7 @@ Typed-decision models on Vertex AI dedicated endpoints serve through upstream's 
 - `tests/unit/proxy/auth/test_user_api_key_auth.py` L948-L1066: requested model appended to budget errors (`_append_requested_model_to_budget_error`)
 - `tests/unit/proxy/auth/test_user_api_key_auth_deployment_profile.py` L325: upstream's JWT end-user budget refusal test expects the requested model appended to the budget error message
 - `tests/unit/litellm_core_utils/prompt_templates/test_litellm_core_utils_prompt_templates_common_utils.py` L28, L1578-L1608: system message merging
-- `tests/unit/llms/anthropic/messages/adapters/test_anthropic_messages_adapters_transformation.py` L1649-L1701: truncated tool calls dropped, intact ones kept; L5290: `input_examples` kept out of the forwarded parameters; L7089-L7152: Anthropic-only tool params kept out of the forwarded schema
+- `tests/unit/llms/anthropic/messages/adapters/test_anthropic_messages_adapters_transformation.py` L1651-L1703: truncated tool calls dropped, intact ones kept; L5369: `input_examples` kept out of the forwarded parameters; L7168-L7231: Anthropic-only tool params kept out of the forwarded schema
 - `tests/unit/llms/anthropic/messages/adapters/test_claude_code_classifier.py` L1-L73: classifier detection and max_tokens floor
 - `tests/unit/llms/anthropic/messages/adapters/test_claude_code_request_shapes.py` L1-L178: stage-1/stage-2/probe/main-loop/artifact request shapes over fixtures
 - `tests/unit/llms/anthropic/messages/adapters/test_handler_hosted_tool_stripping.py` L1-L217: server-side tool stripping, client-executed tools kept on Claude targets, dangling tool_choice
@@ -103,8 +113,8 @@ Typed-decision models on Vertex AI dedicated endpoints serve through upstream's 
 - `tests/unit/llms/anthropic/messages/adapters/test_streaming_iterator_tool_args.py` L719-L816: whitespace text between parallel tool call arguments keeps the tool_use block whole
 - `tests/unit/llms/anthropic/messages/native/test_anthropic_messages_handler.py` L435-L520: nameless tool_use healing before dispatch; L1397, L1565-L1710: responses-endpoint routing gate
 - `tests/unit/llms/anthropic/messages/responses_adapters/test_responses_adapters_streaming_iterator.py` L1640-L1855: streaming web-search block emission
-- `tests/unit/llms/anthropic/messages/responses_adapters/test_responses_adapters_transformation.py` L3668-L3832: web_search tool_choice and response translation
-- `tests/unit/llms/anthropic/test_anthropic_common_utils.py` L5189-L5397: nameless tool_use repair
+- `tests/unit/llms/anthropic/messages/responses_adapters/test_responses_adapters_transformation.py` L3670-L3834: web_search tool_choice and response translation
+- `tests/unit/llms/anthropic/test_anthropic_common_utils.py` L5381-L5589: nameless tool_use repair
 - `tests/unit/llms/openai/test_is_model_gpt_5_model.py` L251-L272: gpt-5.x version detection anywhere in custom deployment names
 - `tests/unit/llms/openai_like/chat/test_openai_like_handler.py` L1-L124: reasoning passthrough streaming
 - `tests/unit/llms/openai_like/chat/test_openai_like_chat_handler.py` L95, L115-L116: upstream's unicode line separator test reads the delta from the fork's `ModelResponseStream` chunks instead of the Databricks iterator's `text` field
@@ -113,16 +123,17 @@ Typed-decision models on Vertex AI dedicated endpoints serve through upstream's 
 - `tests/unit/llms/vertex_ai/decisions/test_transformation.py` L1-L101: decider calls the dedicated endpoint with a Google OAuth token from a service-account key, prefers a configured `api_key`, rejects a missing `api_base` (plus an empty `__init__.py`)
 - `tests/unit/llms/vertex_ai/test_vertex_system_message_merge.py` L1-L108: system message merging
 - `tests/unit/llms/vertex_ai/vertex_model_garden/test_vertex_model_garden_transformation.py` L1-L47: reasoning_effort declaration and config resolution (plus an empty `__init__.py`)
-- `tests/unit/proxy/auth/test_auth_checks_object_access_and_lookup.py` L13081-L13130: listed-models resolution from access groups
+- `tests/unit/proxy/auth/test_auth_checks_object_access_and_lookup.py` L13354-L13403: listed-models resolution from access groups
 - `tests/unit/proxy/auth/test_auth_exception_handler.py` L1316-L1317: upstream's spend-logs metadata test expects the requested model appended to the budget error message
 - `tests/unit/proxy/auth/test_custom_auth_end_user_budget.py` L587-L628: custom-auth path honors budget-exempt models through upstream's own code
-- `tests/unit/proxy/auth/test_fallback_budget.py` L8, L322-L348: exempt paid fallback target allowed for an over-budget key, through a `Router` and through the `RoutingContext` the router passes
+- `tests/unit/proxy/auth/test_fallback_budget.py` L8, L363-L389: exempt paid fallback target allowed for an over-budget key, through a `Router` and through the `RoutingContext` the router passes
 - `tests/unit/proxy/auth/test_model_budget_exempt.py` L1-L131: only a fully flagged group counts as budget-free (alias, string `"true"`, mixed group and unmapped cases), the flag toggles both ways through `upsert_deployment`, and an over-budget user is admitted on the flagged model and refused on a paid one through `common_checks`
-- `tests/unit/proxy/auth/test_model_checks.py` L3148-L3171: sentinel strip with access-group models
-- `tests/unit/proxy/hooks/test_proxy_track_cost_callback.py` L2977-L3039: failure log model resolution
-- `tests/unit/proxy/management_endpoints/test_access_group_endpoints.py` L38, L56, L104, L124, L256, L260-L274: listed_model_names in create/update payloads
+- `tests/unit/proxy/auth/test_model_checks.py` L3137-L3158: sentinel strip with access-group models
+- `tests/unit/proxy/hooks/test_proxy_track_cost_callback.py` L3050-L3112: failure log model resolution
+- `tests/unit/proxy/management_endpoints/test_access_group_endpoints.py` L41, L59, L107, L127, L259, L263-L277: listed_model_names in create/update payloads
+- `tests/unit/proxy/auth/test_auth_checks.py` L1626-L1649, `tests/unit/proxy/management_endpoints/test_access_group_endpoints.py` L822-L894, `tests/unit/proxy/management_endpoints/test_key_management_endpoints.py` L21669, L21699, L21801, L21868, L21914, L21981, L22057, L22121, L22208, `tests/unit/proxy/management_endpoints/test_team_endpoints.py` L12343-L12392, L17078-L17222, `tests/unit/proxy/management_helpers/test_access_group_team_sync.py` L14-L40, `tests/integration/management/test_team_update_multi_instance.py` L218-L276: #58362 access-group and team-alias cache eviction reaches peer workers and batches broadcasts
 - `tests/unit/proxy/utils/helpers/test_model_access.py` L380-L432: access-group listed-models bounding
-- `tests/unit/test_utils.py` L13284-L13331: stream_options drop unless streaming
+- `tests/unit/test_utils.py` L13650-L13697: stream_options drop unless streaming
 - Fixtures: `tests/unit/llms/anthropic/messages/adapters/fixtures/claude_code_2_1_266/`: recorded Claude Code 2.1.266 payloads, with empty `__init__.py` files in both fixture directories since upstream's `test_package_layout.py` requires every directory under `tests/unit` to be a package (main_loop, main_loop_title_no_thinking, probe_stage1_sonnet5, stage1, stage2, tool_search_stage1, tool_search_stage2)
 - Dashboard fixtures: `AccessGroupsPage.integration.test.tsx`, `AccessGroupEditModal.integration.test.tsx`, `useAccessGroups.test.ts`, `AccessGroupsDetailsPage.integration.test.tsx`, `AccessGroupCreateDialog.integration.test.tsx`, `mapper.test.ts`, and `model_info_view.integration.test.tsx` (which also carries `skip_budget_checks` and tells the two switches apart): upstream fixtures carry the fork's required `listed_model_names`
 
@@ -131,7 +142,7 @@ Typed-decision models on Vertex AI dedicated endpoints serve through upstream's 
 
 ## Vertex AI context caching
 
-- `litellm/llms/vertex_ai/context_caching/vertex_ai_context_caching.py` L37, L114-L141, L704-L713, L890: when the `cachedContents` creation call fails with a 400, which Google answers for a model without explicit caching support (`gemini-4-argon`: "does not support explicit context caching") or content below the cache minimum, `_warn_cache_creation_rejected` logs a warning and the request goes out uncached with the original messages and `tools`/`tool_choice`. Every other status (401, 403, 429, 5xx) raises `VertexAIError` as upstream does. The sync path restores the tools it already popped. The async path raises `_CachedContentsCreationRejectedError` out of upstream's single-flight `lookup_or_create`; it subclasses upstream's `_CachedContentsNotServedError`, so upstream's own 404 skip degrades it before the tools are popped. A 400 that names a rejected thought signature still raises, so upstream's signature retry resends the history inline with its placeholder signature in one request (upstream's `test_rejected_thought_signature_retry.py` holds this). Claude Code always sends `cache_control`, so raising on the 400 failed every request for those models. Upstream still raises as of v1.113.5
+- `litellm/llms/vertex_ai/context_caching/vertex_ai_context_caching.py` L37, L114-L141, L704-L713, L890: when the `cachedContents` creation call fails with a 400, which Google answers for a model without explicit caching support (`gemini-4-argon`: "does not support explicit context caching") or content below the cache minimum, `_warn_cache_creation_rejected` logs a warning and the request goes out uncached with the original messages and `tools`/`tool_choice`. Every other status (401, 403, 429, 5xx) raises `VertexAIError` as upstream does. The sync path restores the tools it already popped. The async path raises `_CachedContentsCreationRejectedError` out of upstream's single-flight `lookup_or_create`; it subclasses upstream's `_CachedContentsNotServedError`, so upstream's own 404 skip degrades it before the tools are popped. A 400 that names a rejected thought signature still raises, so upstream's signature retry resends the history inline with its placeholder signature in one request (upstream's `test_rejected_thought_signature_retry.py` holds this). Claude Code always sends `cache_control`, so raising on the 400 failed every request for those models. Upstream still raises as of v1.114.0
 - `tests/unit/llms/vertex_ai/context_caching/test_vertex_ai_context_caching.py` L480, L490, L493-L499, L506-L507, L522-L558, L560, L808-L887: the sync and async 400 tests assert the degrade contract (full prompt returned, tools restored, no cache name), and 401, 403, 429 and 503 still raise on the sync path; timeout tests keep raising 408
 - `tests/unit/llms/vertex_ai/context_caching/test_known_cached_contents.py` L349-L361: an async 400 for the model degrades to an uncached request, next to upstream's restored `test_async_create_http_error_surfaces_its_status_code`
 
@@ -140,12 +151,18 @@ Typed-decision models on Vertex AI dedicated endpoints serve through upstream's 
 
 - `.github/workflows/fork-docker-build.yml` L1-L93: fork image build from upstream's `litellm/deploy/docker/Dockerfile`, datetime-stamped tags
 - `.github/workflows/{auto-close-duplicates,codeql,create-rc-branch,e2e_record_replay,image-scan,interactions-spec-canary,osv-scan,scorecard,stale,test-integration,test-mcp-dependency-resolution,test-rust}.yml`: cron `schedule` triggers removed so nothing runs on a timer in the fork
-- `litellm/ui/litellm-dashboard/src/lib/http/schema.d.ts`: generated API schema types (`listed_model_names`)
-- `litellm/proxy/_lazy_openapi_snapshot.json`: generated OpenAPI snapshot (`listed_model_names`)
+- `litellm/ui/litellm-dashboard/src/lib/http/schema.d.ts`: generated API schema types (`listed_model_names` plus the upstream #58990 refresh)
+- `litellm/proxy/_lazy_openapi_snapshot.json`: generated OpenAPI snapshot (`listed_model_names` plus the upstream #58990 refresh)
 
 ## Absorbed by upstream (no longer carried)
 
 Every drop below was verified by reverting the patch and rerunning its tests or an end-to-end probe
+
+### v1.114.0
+
+Nothing absorbed. v1.114.0 is cut from main and changes files beside the fork hunks, including Anthropic effort defaults (#55707), guardrail SSE stream rebuilds (#56133), key and personal-key model checks and model listing (#57149, #57447, #56069), schema migrations and Rust query caches; the fork keeps every patch. Four textual conflicts were resolved by keeping upstream's changes alongside the fork hunks: `litellm/llms/anthropic/messages/responses_adapters/transformation.py`, `litellm/proxy/guardrails/anthropic_sse.py` and the appended tests in `tests/unit/proxy/auth/test_model_checks.py` and `tests/unit/test_utils.py`. Upstream's lazy OpenAPI snapshot and dashboard API types were stale after #58931; regenerating them applies the same refresh as upstream #58990 and the source description update for `use_spend_logs_ledger`.
+
+Stable-only backports present in v1.113.5 that v1.114.0 lacks, matched by PR number: #50875, #54422, #54429, #54813, #55316, #57357, #57553, #57977, #58019, #58028, #58119, #58120, #58231, plus the stable equivalents of shipped main fixes #57608 (covered by #57614) and #57901 (covered by #57948), and the stable test-only backports #55291, #55409, #55560, #55638, #56435. PR #58362 is not in v1.114.0 because it merged to main after the release cut, so the fork keeps it as a cherry-picked commit.
 
 ### v1.113.5
 

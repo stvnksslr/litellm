@@ -1,6 +1,6 @@
-# Fork patch manifest (delta vs upstream v1.113.2, `v1.113.2..HEAD`)
+# Fork patch manifest (delta vs upstream v1.113.5, `v1.113.5..HEAD`)
 
-Line numbers are approximate as of the v1.113.2 rollup; for added files `L1-L<n>` is the full file. Roughly 70% of the diff is tests
+Line numbers are approximate as of the v1.113.5 rollup; for added files `L1-L<n>` is the full file. Roughly 70% of the diff is tests
 
 ## Agentic coding clients on the proxy (/v1/messages bridge)
 
@@ -131,7 +131,7 @@ Typed-decision models on Vertex AI dedicated endpoints serve through upstream's 
 
 ## Vertex AI context caching
 
-- `litellm/llms/vertex_ai/context_caching/vertex_ai_context_caching.py` L37, L114-L141, L704-L713, L890: when the `cachedContents` creation call fails with a 400, which Google answers for a model without explicit caching support (`gemini-4-argon`: "does not support explicit context caching") or content below the cache minimum, `_warn_cache_creation_rejected` logs a warning and the request goes out uncached with the original messages and `tools`/`tool_choice`. Every other status (401, 403, 429, 5xx) raises `VertexAIError` as upstream does. The sync path restores the tools it already popped. The async path raises `_CachedContentsCreationRejectedError` out of upstream's single-flight `lookup_or_create`; it subclasses upstream's `_CachedContentsNotServedError`, so upstream's own 404 skip degrades it before the tools are popped. A 400 that names a rejected thought signature still raises, so upstream's signature retry resends the history inline with its placeholder signature in one request (upstream's `test_rejected_thought_signature_retry.py` holds this). Claude Code always sends `cache_control`, so raising on the 400 failed every request for those models. Upstream still raises as of v1.113.2
+- `litellm/llms/vertex_ai/context_caching/vertex_ai_context_caching.py` L37, L114-L141, L704-L713, L890: when the `cachedContents` creation call fails with a 400, which Google answers for a model without explicit caching support (`gemini-4-argon`: "does not support explicit context caching") or content below the cache minimum, `_warn_cache_creation_rejected` logs a warning and the request goes out uncached with the original messages and `tools`/`tool_choice`. Every other status (401, 403, 429, 5xx) raises `VertexAIError` as upstream does. The sync path restores the tools it already popped. The async path raises `_CachedContentsCreationRejectedError` out of upstream's single-flight `lookup_or_create`; it subclasses upstream's `_CachedContentsNotServedError`, so upstream's own 404 skip degrades it before the tools are popped. A 400 that names a rejected thought signature still raises, so upstream's signature retry resends the history inline with its placeholder signature in one request (upstream's `test_rejected_thought_signature_retry.py` holds this). Claude Code always sends `cache_control`, so raising on the 400 failed every request for those models. Upstream still raises as of v1.113.5
 - `tests/unit/llms/vertex_ai/context_caching/test_vertex_ai_context_caching.py` L480, L490, L493-L499, L506-L507, L522-L558, L560, L808-L887: the sync and async 400 tests assert the degrade contract (full prompt returned, tools restored, no cache name), and 401, 403, 429 and 503 still raise on the sync path; timeout tests keep raising 408
 - `tests/unit/llms/vertex_ai/context_caching/test_known_cached_contents.py` L349-L361: an async 400 for the model degrades to an uncached request, next to upstream's restored `test_async_create_http_error_surfaces_its_status_code`
 
@@ -146,6 +146,12 @@ Typed-decision models on Vertex AI dedicated endpoints serve through upstream's 
 ## Absorbed by upstream (no longer carried)
 
 Every drop below was verified by reverting the patch and rerunning its tests or an end-to-end probe
+
+### v1.113.5
+
+Nothing absorbed. v1.113.3 through v1.113.5 stack on v1.113.0 from `stable/1.113.x` and touch no file the fork keeps patched except the generated dashboard schema types and `test-rust.yml`, where the fork's `listed_model_names` types and stripped cron trigger are unchanged. The release carries spend-ledger default and queue changes, Azure Redis workload identity, `silent_model` mirroring, PgBouncer virtual-key fixes, FIPS provider work and Rust database pool timeouts.
+
+Dropped rather than absorbed: the `muse-ember-1.1` catalog patch (`model_prices_and_context_window.json`, `litellm/model_prices_and_context_window_backup.json`, the `ModelInfo.default_reasoning_effort` `"max"` type change and its test). Pricing data is never forked and v1.113.5 ships no `vertex_ai/meta/muse-ember-1.1` row, so the fork delta strips back to upstream's catalogs.
 
 ### v1.113.2
 

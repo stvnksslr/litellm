@@ -1,8 +1,8 @@
-# Fork patch manifest (delta vs upstream v1.114.1, `v1.114.1..HEAD`)
+# Fork patch manifest (delta vs upstream v1.114.2, `v1.114.2..HEAD`)
 
-130 files changed, 6446 insertions(+), 680 deletions(-)
+130 files changed, 6454 insertions(+), 680 deletions(-)
 
-Line numbers are approximate as of the v1.114.1 rollup; for added files `L1-L<n>` is the full file. Roughly 70% of the diff is tests
+Line numbers are approximate as of the v1.114.2 rollup; for added files `L1-L<n>` is the full file. Roughly 70% of the diff is tests
 
 ## Agentic coding clients on the proxy (/v1/messages bridge)
 
@@ -133,7 +133,7 @@ Typed-decision models on Vertex AI dedicated endpoints serve through upstream's 
 - `tests/unit/proxy/management_endpoints/test_access_group_endpoints.py` L41, L59, L107, L127, L259, L263-L277: listed_model_names in create/update payloads
 - `tests/unit/proxy/auth/test_auth_checks.py` L1626-L1649, `tests/unit/proxy/management_endpoints/test_access_group_endpoints.py` L822-L894, `tests/unit/proxy/management_endpoints/test_key_management_endpoints.py` L21669, L21699, L21801, L21868, L21914, L21981, L22057, L22121, L22208, `tests/unit/proxy/management_endpoints/test_team_endpoints.py` L12343-L12392, L17078-L17222, `tests/unit/proxy/management_helpers/test_access_group_team_sync.py` L14-L40, `tests/integration/management/test_team_update_multi_instance.py` L218-L276: #58362 access-group and team-alias cache eviction reaches peer workers and batches broadcasts
 - `tests/unit/proxy/utils/helpers/test_model_access.py` L380-L432: access-group listed-models bounding
-- `tests/unit/test_utils.py` L13650-L13697: stream_options drop unless streaming
+- `tests/unit/test_utils.py` L13657-L13704: stream_options drop unless streaming
 - Fixtures: `tests/unit/llms/anthropic/messages/adapters/fixtures/claude_code_2_1_266/`: recorded Claude Code 2.1.266 payloads, with empty `__init__.py` files in both fixture directories since upstream's `test_package_layout.py` requires every directory under `tests/unit` to be a package (main_loop, main_loop_title_no_thinking, probe_stage1_sonnet5, stage1, stage2, tool_search_stage1, tool_search_stage2)
 - Dashboard fixtures: `AccessGroupsPage.integration.test.tsx`, `AccessGroupEditModal.integration.test.tsx`, `useAccessGroups.test.ts`, `AccessGroupsDetailsPage.integration.test.tsx`, `AccessGroupCreateDialog.integration.test.tsx`, `mapper.test.ts`, and `model_info_view.integration.test.tsx` (which also carries `skip_budget_checks` and tells the two switches apart): upstream fixtures carry the fork's required `listed_model_names`
 
@@ -142,7 +142,7 @@ Typed-decision models on Vertex AI dedicated endpoints serve through upstream's 
 
 ## Vertex AI context caching
 
-- `litellm/llms/vertex_ai/context_caching/vertex_ai_context_caching.py` L37, L114-L141, L704-L713, L890: when the `cachedContents` creation call fails with a 400, which Google answers for a model without explicit caching support (`gemini-4-argon`: "does not support explicit context caching") or content below the cache minimum, `_warn_cache_creation_rejected` logs a warning and the request goes out uncached with the original messages and `tools`/`tool_choice`. Every other status (401, 403, 429, 5xx) raises `VertexAIError` as upstream does. The sync path restores the tools it already popped. The async path raises `_CachedContentsCreationRejectedError` out of upstream's single-flight `lookup_or_create`; it subclasses upstream's `_CachedContentsNotServedError`, so upstream's own 404 skip degrades it before the tools are popped. A 400 that names a rejected thought signature still raises, so upstream's signature retry resends the history inline with its placeholder signature in one request (upstream's `test_rejected_thought_signature_retry.py` holds this). Claude Code always sends `cache_control`, so raising on the 400 failed every request for those models. Upstream still raises as of v1.114.1
+- `litellm/llms/vertex_ai/context_caching/vertex_ai_context_caching.py` L37, L114-L141, L704-L713, L890: when the `cachedContents` creation call fails with a 400, which Google answers for a model without explicit caching support (`gemini-4-argon`: "does not support explicit context caching") or content below the cache minimum, `_warn_cache_creation_rejected` logs a warning and the request goes out uncached with the original messages and `tools`/`tool_choice`. Every other status (401, 403, 429, 5xx) raises `VertexAIError` as upstream does. The sync path restores the tools it already popped. The async path raises `_CachedContentsCreationRejectedError` out of upstream's single-flight `lookup_or_create`; it subclasses upstream's `_CachedContentsNotServedError`, so upstream's own 404 skip degrades it before the tools are popped. A 400 that names a rejected thought signature still raises, so upstream's signature retry resends the history inline with its placeholder signature in one request (upstream's `test_rejected_thought_signature_retry.py` holds this). Claude Code always sends `cache_control`, so raising on the 400 failed every request for those models. Upstream still raises as of v1.114.2
 - `tests/unit/llms/vertex_ai/context_caching/test_vertex_ai_context_caching.py` L480, L490, L493-L499, L506-L507, L522-L558, L560, L808-L887: the sync and async 400 tests assert the degrade contract (full prompt returned, tools restored, no cache name), and 401, 403, 429 and 503 still raise on the sync path; timeout tests keep raising 408
 - `tests/unit/llms/vertex_ai/context_caching/test_known_cached_contents.py` L349-L361: an async 400 for the model degrades to an uncached request, next to upstream's restored `test_async_create_http_error_surfaces_its_status_code`
 
@@ -157,6 +157,10 @@ Typed-decision models on Vertex AI dedicated endpoints serve through upstream's 
 ## Absorbed by upstream (no longer carried)
 
 Every drop below was verified by reverting the patch and rerunning its tests or an end-to-end probe
+
+### v1.114.2
+
+Nothing absorbed. v1.114.2 stacks on v1.114.1 from `stable/1.114.x`, so no v1.114.1 fixes are missing, and it changes 43 files. The only file it shares with the fork is `tests/unit/test_utils.py`, where upstream adds the `gemini_*` cost map schema rows above the fork's appended `stream_options` tests, which moved down 7 lines. The release also gates spend reconciliation and prompt cache alerts behind `LITELLM_ENABLE_EXPERIMENTAL_SPEND_RECONCILIATION` and `LITELLM_ENABLE_EXPERIMENTAL_PROMPT_CACHE_ALERTS`, reads Gemini behavior from `gemini_` cost map flags, adds the SCIM `attribute_mapping.userName: user_id` option, and restores per-model limits on customer creation. Regenerating the lazy OpenAPI snapshot and dashboard API types produced no drift.
 
 ### v1.114.1
 

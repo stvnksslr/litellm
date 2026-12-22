@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 from typing import Final
 from unittest.mock import AsyncMock, Mock
@@ -1014,3 +1015,206 @@ async def test_a_session_survives_falling_back_to_muse(
         )
     assert muse.call_count == 1
     assert "The value is 42" in muse.calls.last.request.content.decode()
+
+
+_GATEWAY: Final = "30000000-0000-4000-8000-000000000001"
+_SEARCH: Final = f"{_GATEWAY}_search_tools"
+_REFUSED_NAMES: Final = (
+    _SEARCH,
+    f"{_GATEWAY}_execute_tool",
+    "_3search",
+    "-search",
+    "docs.3search",
+    "find files",
+    "find:files",
+    "a" * 65,
+    "docs." * 13 + "search",
+)
+_SCHEMA: Final = {"type": "object", "properties": {"query": {"type": "string"}}}
+
+
+def _name_is_refused(name: str) -> bool:
+    """Vertex's naming rule, as observed on muse-ember-1.1 on 2026-12-22."""
+    parts: Final = name.split(".")
+    return len(name) > 64 or not all(re.fullmatch(r"_*[a-zA-Z][a-zA-Z0-9_-]*", part) for part in parts)
+
+
+def _function(name: str) -> dict[str, object]:
+    return {"type": "function", "name": name, "description": "Search.", "parameters": _SCHEMA}
+
+
+def _call(name: str, n: int = 0, **fields: object) -> dict[str, object]:
+    return {"type": "function_call", "call_id": f"call_{n}", "name": name, "arguments": "{}", **fields}
+
+
+def _sent_names(request: httpx.Request) -> tuple[str, ...]:
+    body: Final = FIELDS.validate_json(request.content)
+    tools: Final = TypeAdapter(tuple[dict[str, object], ...]).validate_python(body.get("tools") or ())
+    items: Final = TypeAdapter(tuple[dict[str, object], ...]).validate_python(body["input"])
+    members: Final = (member for tool in tools for member in tool.get("tools") or ())
+    calls: Final = (item for item in items if item.get("type") == "function_call")
+    return tuple(str(entry["name"]) for entry in (*tools, *members, *calls))
+
+
+def _call_every_declared_tool(request: httpx.Request) -> httpx.Response:
+    if any(map(_name_is_refused, _sent_names(request))):
+        error: Final = {"message": "The request contains invalid parameters.", "code": "invalid_request"}
+        return httpx.Response(400, json={"error": error})
+    body: Final = FIELDS.validate_json(request.content)
+    tools: Final = body["tools"]
+    assert isinstance(tools, list)
+    called: Final = tuple(
+        f"{tool['name']}.{tool['tools'][0]['name']}" if tool["type"] == "namespace" else tool["name"] for tool in tools
+    )
+    output: Final = [{**_call(name, n), "id": f"fc_{n}", "status": "completed"} for n, name in enumerate(called)]
+    response: Final = {**_response("muse-ember-1.0"), "output": output, "tools": tools}
+    if not body.get("stream"):
+        return httpx.Response(200, json=response)
+    events: Final = (
+        {"type": "response.created", "response": {**response, "status": "in_progress", "output": []}},
+        *(
+            event
+            for n, item in enumerate(output)
+            for event in (
+                {
+                    "type": "response.output_item.added",
+                    "output_index": n,
+                    "item": {**item, "arguments": "", "status": "in_progress"},
+                },
+                {
+                    "type": "response.function_call_arguments.delta",
+                    "item_id": item["id"],
+                    "output_index": n,
+                    "delta": "{}",
+                },
+                {
+                    "type": "response.function_call_arguments.done",
+                    "item_id": item["id"],
+                    "output_index": n,
+                    "arguments": "{}",
+                    "name": item["name"],
+                },
+                {"type": "response.output_item.done", "output_index": n, "item": item},
+            )
+        ),
+        {"type": "response.completed", "response": response},
+    )
+    return httpx.Response(
+        200,
+        text="".join(f"data: {json.dumps(event)}\n\n" for event in events),
+        headers={"content-type": "text/event-stream"},
+    )
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_muse_chat_calls_tools_whose_names_it_refuses_under_the_callers_names(
+    stream: bool, respx_mock: respx.MockRouter
+) -> None:
+    route: Final = respx_mock.post(ENDPOINT).mock(side_effect=_call_every_declared_tool)
+    names: Final = (*_REFUSED_NAMES, "search_tools")
+    result: Final = litellm.completion(
+        model="vertex_ai/meta/muse-ember-1.0",
+        messages=[{"role": "user", "content": "find gitlab tools"}],
+        tools=[{"type": "function", "function": {"name": name, "parameters": _SCHEMA}} for name in names],
+        vertex_project="unit-project",
+        stream=stream,
+        num_retries=0,
+    )
+    response: Final = litellm.stream_chunk_builder(list(result)) if stream else result
+    assert tuple(call.function.name for call in response.choices[0].message.tool_calls) == names
+    sent: Final = _sent_names(route.calls.last.request)
+    assert len(frozenset(sent)) == len(names)
+    assert sent[-1] == "search_tools"
+
+
+@pytest.mark.asyncio
+async def test_muse_messages_calls_a_tool_whose_name_it_refuses_under_the_callers_name(
+    respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
+    litellm.in_memory_llm_clients_cache.flush_cache()
+    respx_mock.post(ENDPOINT).mock(side_effect=_call_every_declared_tool)
+    response: Final = await litellm.anthropic_messages(
+        model="vertex_ai/meta/muse-ember-1.0",
+        messages=[{"role": "user", "content": "find gitlab tools"}],
+        tools=[{"name": _SEARCH, "input_schema": _SCHEMA}],
+        max_tokens=64,
+        vertex_project="unit-project",
+        num_retries=0,
+    )
+    assert [block["name"] for block in response["content"] if block["type"] == "tool_use"] == [_SEARCH]
+
+
+def test_muse_streams_and_echoes_only_the_callers_tool_names(respx_mock: respx.MockRouter) -> None:
+    route: Final = respx_mock.post(ENDPOINT).mock(side_effect=_call_every_declared_tool)
+    tools: Final = [_function(_SEARCH), _docs_namespace(_function("3lookup")) | {"name": "3docs"}]
+
+    def call(stream: bool) -> object:
+        return litellm.responses(
+            model="vertex_ai/meta/muse-ember-1.0",
+            input=[{"role": "user", "content": "find"}],
+            tools=tools,
+            vertex_project="unit-project",
+            stream=stream,
+            num_retries=0,
+        )
+
+    chunks: Final = tuple(FIELDS.validate_python(chunk.model_dump()) for chunk in call(stream=True))
+    sent: Final = _sent_names(route.calls.last.request)
+    assert not frozenset(sent) & {_SEARCH, "3lookup", "3docs"}
+    assert not any(name in json.dumps(chunks, default=str) for name in sent)
+    calls: Final = ((None, _SEARCH), ("3docs", "3lookup"))
+    done: Final = _call_names(chunk["item"] for chunk in chunks if chunk["type"] == "response.output_item.done")
+    whole: Final = FIELDS.validate_python(call(stream=False).model_dump())
+    assert (done, _call_names(whole["output"])) == (calls, calls)
+    assert not any(name in json.dumps(whole, default=str) for name in sent)
+
+
+def test_muse_replays_an_old_call_under_the_name_it_now_declares(respx_mock: respx.MockRouter) -> None:
+    route: Final = respx_mock.post(ENDPOINT).mock(side_effect=_call_every_declared_tool)
+    called: Final = {"name": _SEARCH, "arguments": '{"query": "gitlab"}'}
+    litellm.completion(
+        model="vertex_ai/meta/muse-ember-1.0",
+        messages=[
+            {"role": "user", "content": "find gitlab tools"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{"id": "call_0", "type": "function", "function": called}],
+            },
+            {"role": "tool", "tool_call_id": "call_0", "content": "none"},
+            {"role": "user", "content": "try again"},
+        ],
+        tools=[{"type": "function", "function": {"name": _SEARCH, "parameters": _SCHEMA}}],
+        vertex_project="unit-project",
+        num_retries=0,
+    )
+    declared, replayed = _sent_names(route.calls.last.request)
+    assert declared == replayed
+
+
+@pytest.mark.parametrize("name", ["search", "_search", "docs.search", "Search-1", "a" * 64])
+def test_muse_sends_a_name_it_accepts_unchanged(name: str, respx_mock: respx.MockRouter) -> None:
+    route: Final = respx_mock.post(ENDPOINT).mock(side_effect=_call_every_declared_tool)
+    litellm.responses(
+        model="vertex_ai/meta/muse-ember-1.0",
+        input=[{"role": "user", "content": "find"}, _call(name)],
+        tools=[_function(name)],
+        vertex_project="unit-project",
+        num_retries=0,
+    )
+    assert _sent_names(route.calls.last.request) == (name, name)
+
+
+def test_muse_does_not_change_the_tools_the_caller_passed(respx_mock: respx.MockRouter) -> None:
+    respx_mock.post(ENDPOINT).mock(side_effect=_call_every_declared_tool)
+    tools: Final = [_function(_SEARCH)]
+    history: Final = [{"role": "user", "content": "find"}, _call(_SEARCH)]
+    litellm.responses(
+        model="vertex_ai/meta/muse-ember-1.0",
+        input=history,
+        tools=tools,
+        vertex_project="unit-project",
+        num_retries=0,
+    )
+    assert (tools[0]["name"], history[1]["name"]) == (_SEARCH, _SEARCH)

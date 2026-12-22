@@ -1,6 +1,6 @@
 # Fork patch manifest (delta vs upstream v1.114.2, `v1.114.2..HEAD`)
 
-133 files changed, 6638 insertions(+), 690 deletions(-)
+134 files changed, 6989 insertions(+), 698 deletions(-)
 
 Line numbers are approximate as of the v1.114.2 rollup; for added files `L1-L<n>` is the full file. Roughly 70% of the diff is tests
 
@@ -145,6 +145,13 @@ Typed-decision models on Vertex AI dedicated endpoints serve through upstream's 
 - `litellm/llms/vertex_ai/responses/transformation.py` L18, L97-L115, L398: Vertex Muse answers 400 `invalid_reasoning_replay` to any replayed reasoning item that has readable text or no `encrypted_content`, so a session that falls back or switches to Muse breaks on every turn. `_muse_input` drops reasoning Muse cannot read and sends Muse's own items as `encrypted_content` only. Messages, tool calls and tool results are untouched
 - `litellm/litellm_core_utils/prompt_templates/reasoning_utils.py` L114-L125, L139: `invalid_reasoning_replay` counts as a rejected-reasoning code next to `invalid_encrypted_content`, so upstream's resend without encrypted reasoning also covers a blob another provider minted
 - `tests/unit/llms/vertex_ai/responses/test_vertex_muse_responses_transformation.py` L876-L1016: replayed item shapes, the single resend, and a router fallback to Muse over `/v1/responses`, chat completions and `/v1/messages`
+
+
+## Vertex Muse tool names
+
+- `litellm/llms/vertex_ai/responses/tool_names.py` L1-L116: new. Vertex Muse answers 400 to a tool name over 64 characters or one with a dot-separated part that does not start with a letter, which breaks clients that prefix MCP tools with a UUID. `muse_tool_name` rewrites only refused names, with a hash of the original so the same name maps the same way on every turn, and `with_original_names` restores the caller's names in responses and stream events
+- `litellm/llms/vertex_ai/responses/transformation.py`: `_muse_input` and `transform_responses_api_request` rename replayed calls and declared tools, and both response transforms restore them
+- `tests/unit/llms/vertex_ai/responses/test_vertex_muse_responses_transformation.py` L1018-L1220: refused, accepted and replayed names over chat completions, `/v1/responses` and `/v1/messages`, streaming included
 
 
 ## Vertex AI context caching

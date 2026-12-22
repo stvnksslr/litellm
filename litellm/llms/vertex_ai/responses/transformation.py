@@ -14,6 +14,13 @@ from litellm.exceptions import UnsupportedParamsError
 from litellm.litellm_core_utils.url_utils import encode_url_path_segment
 from litellm.llms.openai.chat.gpt_reasoning_transformation import unsupported_reasoning_effort_message
 from litellm.llms.openai.responses.transformation import OpenAIResponsesAPIConfig, drops_params
+from litellm.llms.vertex_ai.responses.tool_names import (
+    muse_tool_name,
+    renamed,
+    renamed_all,
+    rewritten_names,
+    with_original_names,
+)
 from litellm.llms.vertex_ai.vertex_llm_base import VertexBase, graft_default_vertex_path
 from litellm.responses.litellm_completion_transformation.reasoning_items import is_litellm_minted_reasoning_item
 from litellm.types.llms.openai import ResponseInputParam, ResponsesAPIResponse, ResponsesAPIStreamingResponse
@@ -34,6 +41,7 @@ _MUSE_PREFIX: Final = "meta/muse-"
 _STORED_RESPONSE_PARAMS: Final = frozenset({"background", "conversation", "previous_response_id"})
 _MUSE_TOOL_TYPES: Final = frozenset({"function", "namespace"})
 _NO_NAMESPACES: Final[Mapping[str, frozenset[str]]] = MappingProxyType({})
+_NO_REWRITTEN_NAMES: Final[Mapping[str, str]] = MappingProxyType({})
 _MUSE_PUBLISHER_PATH: Final = "/publishers/meta/v1"
 _MUSE_RESPONSES_PATH: Final = f"{_MUSE_PUBLISHER_PATH}/responses"
 _VERTEX_LOCATION_PATH: Final = re.compile(r".*/projects/[^/]+/locations/[^/]+")
@@ -111,7 +119,7 @@ def _muse_input_item(item: object) -> object | None:
 def _muse_input(request_input: str | ResponseInputParam) -> str | ResponseInputParam:
     if isinstance(request_input, str):
         return request_input
-    kept: Final = [item for item in map(_muse_input_item, request_input) if item is not None]
+    kept: Final = [renamed(item, muse_tool_name) for item in map(_muse_input_item, request_input) if item is not None]
     return cast("ResponseInputParam", kept)  # cast-ok: the surviving items keep their shape
 
 
@@ -389,7 +397,11 @@ class VertexAIMuseResponsesAPIConfig(OpenAIResponsesAPIConfig):
         }
         normalized_params: Final = {
             **tool_params,
-            **({"tools": kept_tools} if kept_tools and "tools" in tool_params else {}),
+            **(
+                {"tools": renamed_all(kept_tools or tool_params["tools"], muse_tool_name)}
+                if "tools" in tool_params
+                else {}
+            ),
             **({"tool_choice": "auto"} if tool_choice is not None else {}),
             **({"reasoning": kept_reasoning} if refused_effort is not None and kept_reasoning else {}),
         }
@@ -411,14 +423,12 @@ class VertexAIMuseResponsesAPIConfig(OpenAIResponsesAPIConfig):
         logging_obj: "Logging",
     ) -> ResponsesAPIResponse:
         namespaces: Final = _sent_namespaces(logging_obj)
+        names: Final = rewritten_names(logging_obj.model_call_details)
         response: Final = super().transform_response_api_response(model, raw_response, logging_obj)
-        if not namespaces:
+        if not namespaces and not names:
             return response
-        return response.model_copy(
-            update={
-                "output": [_namespaced_call(item, namespaces) for item in _OBJECTS.validate_python(response.output)]
-            }
-        )
+        output: Final = [_namespaced_call(item, namespaces) for item in _OBJECTS.validate_python(response.output)]
+        return response.model_copy(update=dict(with_original_names({"output": output, "tools": response.tools}, names)))
 
     def transform_streaming_response(
         self,
@@ -428,7 +438,13 @@ class VertexAIMuseResponsesAPIConfig(OpenAIResponsesAPIConfig):
     ) -> ResponsesAPIStreamingResponse:
         carries_items: Final = "item" in parsed_chunk or "response" in parsed_chunk
         namespaces: Final = _sent_namespaces(logging_obj) if carries_items else _NO_NAMESPACES
-        chunk: Final = dict(_namespaced_event(parsed_chunk, namespaces) if namespaces else parsed_chunk)
+        names: Final = (
+            rewritten_names(logging_obj.model_call_details)
+            if carries_items or "name" in parsed_chunk
+            else _NO_REWRITTEN_NAMES
+        )
+        event: Final = _namespaced_event(parsed_chunk, namespaces) if namespaces else parsed_chunk
+        chunk: Final = dict(with_original_names(event, names))
         return super().transform_streaming_response(  # pyright: ignore[reportUnknownMemberType]  # untyped dict
             model, chunk, logging_obj
         )

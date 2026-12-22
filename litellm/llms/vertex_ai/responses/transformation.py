@@ -3,7 +3,7 @@ import re
 from collections.abc import Mapping
 from itertools import chain
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, cast  # noqa: TID251  # rebuilt input keeps the SDK item union
 from urllib.parse import urlparse
 
 import httpx
@@ -15,6 +15,7 @@ from litellm.litellm_core_utils.url_utils import encode_url_path_segment
 from litellm.llms.openai.chat.gpt_reasoning_transformation import unsupported_reasoning_effort_message
 from litellm.llms.openai.responses.transformation import OpenAIResponsesAPIConfig, drops_params
 from litellm.llms.vertex_ai.vertex_llm_base import VertexBase, graft_default_vertex_path
+from litellm.responses.litellm_completion_transformation.reasoning_items import is_litellm_minted_reasoning_item
 from litellm.types.llms.openai import ResponseInputParam, ResponsesAPIResponse, ResponsesAPIStreamingResponse
 from litellm.types.router import GenericLiteLLMParams
 from litellm.types.utils import LlmProviders
@@ -91,6 +92,27 @@ def is_vertex_muse_model(model: str | None) -> bool:
 
 def _reasoning_fields(reasoning: object) -> Mapping[str, object]:
     return _FIELDS.validate_python(reasoning) if isinstance(reasoning, Mapping) else {}
+
+
+def _muse_input_item(item: object) -> object | None:
+    """Muse replays only its own encrypted reasoning and answers 400 to an item that also carries readable text."""
+    raw: Final = item.model_dump() if isinstance(item, BaseModel) else item
+    if not isinstance(raw, Mapping):
+        return item
+    fields: Final = _FIELDS.validate_python(raw)
+    if fields.get("type") != "reasoning":
+        return item
+    encrypted_content: Final = fields.get("encrypted_content")
+    if not encrypted_content or is_litellm_minted_reasoning_item(fields):
+        return None
+    return {"type": "reasoning", "summary": (), "encrypted_content": encrypted_content}
+
+
+def _muse_input(request_input: str | ResponseInputParam) -> str | ResponseInputParam:
+    if isinstance(request_input, str):
+        return request_input
+    kept: Final = [item for item in map(_muse_input_item, request_input) if item is not None]
+    return cast("ResponseInputParam", kept)  # cast-ok: the surviving items keep their shape
 
 
 def _namespace_members(namespace: Mapping[str, object]) -> tuple[object, ...]:
@@ -373,7 +395,7 @@ class VertexAIMuseResponsesAPIConfig(OpenAIResponsesAPIConfig):
         }
         request: Final = _FIELDS.validate_python(
             super().transform_responses_api_request(  # pyright: ignore[reportUnknownMemberType]  # untyped bags
-                model, input, normalized_params, litellm_params, dict(headers)
+                model, _muse_input(input), normalized_params, litellm_params, dict(headers)
             )
         )
         return {

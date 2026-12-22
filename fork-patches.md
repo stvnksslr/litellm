@@ -1,6 +1,6 @@
 # Fork patch manifest (delta vs upstream v1.114.2, `v1.114.2..HEAD`)
 
-130 files changed, 6454 insertions(+), 680 deletions(-)
+133 files changed, 6638 insertions(+), 690 deletions(-)
 
 Line numbers are approximate as of the v1.114.2 rollup; for added files `L1-L<n>` is the full file. Roughly 70% of the diff is tests
 
@@ -138,6 +138,13 @@ Typed-decision models on Vertex AI dedicated endpoints serve through upstream's 
 - Dashboard fixtures: `AccessGroupsPage.integration.test.tsx`, `AccessGroupEditModal.integration.test.tsx`, `useAccessGroups.test.ts`, `AccessGroupsDetailsPage.integration.test.tsx`, `AccessGroupCreateDialog.integration.test.tsx`, `mapper.test.ts`, and `model_info_view.integration.test.tsx` (which also carries `skip_budget_checks` and tells the two switches apart): upstream fixtures carry the fork's required `listed_model_names`
 
 `test_handler_hosted_tool_stripping.py::test_web_search_options_still_set_for_models_that_map_it` registers its own web-search-capable Gemini entry, since v1.104.0's map no longer flags `gemini/gemini-2.0-flash`
+
+
+## Vertex Muse reasoning replay
+
+- `litellm/llms/vertex_ai/responses/transformation.py` L18, L97-L115, L398: Vertex Muse answers 400 `invalid_reasoning_replay` to any replayed reasoning item that has readable text or no `encrypted_content`, so a session that falls back or switches to Muse breaks on every turn. `_muse_input` drops reasoning Muse cannot read and sends Muse's own items as `encrypted_content` only. Messages, tool calls and tool results are untouched
+- `litellm/litellm_core_utils/prompt_templates/reasoning_utils.py` L114-L125, L139: `invalid_reasoning_replay` counts as a rejected-reasoning code next to `invalid_encrypted_content`, so upstream's resend without encrypted reasoning also covers a blob another provider minted
+- `tests/unit/llms/vertex_ai/responses/test_vertex_muse_responses_transformation.py` L876-L1016: replayed item shapes, the single resend, and a router fallback to Muse over `/v1/responses`, chat completions and `/v1/messages`
 
 
 ## Vertex AI context caching

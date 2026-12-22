@@ -111,17 +111,19 @@ def _provider_error_code(body: object) -> str | None:
     return code if isinstance(code, str) else None
 
 
-def names_invalid_encrypted_content(code: object, body: object, text: str) -> bool:
-    return (
-        code == "invalid_encrypted_content"
-        or _provider_error_code(body) == "invalid_encrypted_content"
-        or "invalid_encrypted_content" in text
-    )
+_REJECTED_REASONING_CODES: Final = ("invalid_encrypted_content", "invalid_reasoning_replay")
+
+
+def _rejected_reasoning_code(code: object, body: object, text: str) -> str | None:
+    body_code: Final = _provider_error_code(body)
+    return next((known for known in _REJECTED_REASONING_CODES if known in (code, body_code) or known in text), None)
 
 
 def rejects_encrypted_reasoning(code: object, body: object, text: str) -> bool:
     """The backend refused the request because it cannot decrypt replayed encrypted reasoning."""
-    return names_invalid_encrypted_content(code, body, text) or _UNVERIFIED_ENCRYPTED_CONTENT.search(text) is not None
+    return (
+        _rejected_reasoning_code(code, body, text) is not None or _UNVERIFIED_ENCRYPTED_CONTENT.search(text) is not None
+    )
 
 
 def warn_resending_without_rejected_reasoning(
@@ -134,7 +136,7 @@ def warn_resending_without_rejected_reasoning(
         provider,
         model,
         status_code,
-        "invalid_encrypted_content" if names_invalid_encrypted_content(code, body, text) else "could_not_be_verified",
+        _rejected_reasoning_code(code, body, text) or "could_not_be_verified",
     )
 
 

@@ -871,3 +871,146 @@ def test_muse_reaches_its_responses_endpoint_when_the_chat_completions_bridge_is
     )
     assert route.call_count == 1
     assert response.output_text == "Hello"
+
+
+_SUMMARY: Final = ({"type": "summary_text", "text": "I should read the file"},)
+_THINKING_JSON: Final = json.dumps([{"type": "thinking", "thinking": "I should read the file", "signature": "signed"}])
+_REPLAYED: Final = {"type": "reasoning", "summary": [], "encrypted_content": "muse-blob"}
+
+
+def _thread(*reasoning: dict[str, object]) -> list[dict[str, object]]:
+    return [
+        {"role": "user", "content": "read the file"},
+        *reasoning,
+        {"role": "assistant", "content": "The value is 42"},
+        {"role": "user", "content": "what was the value?"},
+    ]
+
+
+def _refuse_unreplayable_reasoning(request: httpx.Request) -> httpx.Response:
+    """Vertex's replies to replayed reasoning, as observed on muse-ember-1.1 on 2026-12-22."""
+    items: Final = FIELDS.validate_json(request.content)["input"]
+    assert isinstance(items, list)
+    reasoning: Final = tuple(item for item in items if item.get("type") == "reasoning")
+    if any(item.get("summary") or item.get("content") or not item.get("encrypted_content") for item in reasoning):
+        return _reasoning_refusal("Reasoning input must contain only encrypted_content.")
+    if any(item["encrypted_content"] != "muse-blob" for item in reasoning):
+        return _reasoning_refusal("The request contains invalid encrypted reasoning.")
+    return httpx.Response(200, json=_response("muse-ember-1.0"))
+
+
+def _reasoning_refusal(message: str) -> httpx.Response:
+    error: Final = {
+        "message": message,
+        "type": "invalid_request_error",
+        "param": None,
+        "code": "invalid_reasoning_replay",
+    }
+    return httpx.Response(400, json={"error": error})
+
+
+@pytest.mark.parametrize(
+    ("reasoning", "replayed"),
+    [
+        pytest.param({"type": "reasoning", "id": "rs_1", "summary": _SUMMARY}, [], id="summary-only"),
+        pytest.param(
+            {"type": "reasoning", "summary": [], "content": [{"type": "reasoning_text", "text": "read it"}]},
+            [],
+            id="content-only",
+        ),
+        pytest.param(
+            {"type": "reasoning", "summary": [], "encrypted_content": _THINKING_JSON}, [], id="claude-thinking"
+        ),
+        pytest.param(
+            {"type": "reasoning", "id": "rs_1", "summary": _SUMMARY, "encrypted_content": "muse-blob"},
+            [_REPLAYED],
+            id="own-with-summary",
+        ),
+        pytest.param(
+            {
+                "type": "reasoning",
+                "summary": [],
+                "content": [{"type": "reasoning_text", "text": "read it"}],
+                "encrypted_content": "muse-blob",
+            },
+            [_REPLAYED],
+            id="own-with-content",
+        ),
+    ],
+)
+def test_muse_replays_only_its_own_encrypted_reasoning(
+    reasoning: dict[str, object], replayed: list[dict[str, object]], respx_mock: respx.MockRouter
+) -> None:
+    route: Final = respx_mock.post(ENDPOINT).mock(side_effect=_refuse_unreplayable_reasoning)
+    response: Final = litellm.responses(
+        model="vertex_ai/meta/muse-ember-1.0",
+        input=_thread(reasoning),
+        vertex_project="unit-project",
+        store=False,
+        num_retries=0,
+    )
+    assert response.output_text == "Hello"
+    assert route.call_count == 1
+    assert FIELDS.validate_json(route.calls.last.request.content)["input"] == _thread(*replayed)
+
+
+def test_muse_resends_once_without_encrypted_reasoning_another_provider_minted(respx_mock: respx.MockRouter) -> None:
+    route: Final = respx_mock.post(ENDPOINT).mock(side_effect=_refuse_unreplayable_reasoning)
+    response: Final = litellm.responses(
+        model="vertex_ai/meta/muse-ember-1.0",
+        input=_thread({"type": "reasoning", "summary": _SUMMARY, "encrypted_content": "foreign-blob"}),
+        vertex_project="unit-project",
+        store=False,
+        num_retries=0,
+    )
+    assert response.output_text == "Hello"
+    assert route.call_count == 2
+    assert FIELDS.validate_json(route.calls.last.request.content)["input"] == _thread()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["responses", "chat", "messages"])
+async def test_a_session_survives_falling_back_to_muse(
+    surface: str, respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
+    litellm.in_memory_llm_clients_cache.flush_cache()
+    respx_mock.post(url__startswith="https://primary.example").mock(return_value=httpx.Response(500, text="down"))
+    muse: Final = respx_mock.post(ENDPOINT).mock(side_effect=_refuse_unreplayable_reasoning)
+    router: Final = litellm.Router(
+        model_list=[
+            {
+                "model_name": "primary",
+                "litellm_params": {
+                    "model": "hosted_vllm/open-model",
+                    "api_base": "https://primary.example/v1",
+                    "api_key": "<API_KEY>",
+                },
+            },
+            {
+                "model_name": "backup",
+                "litellm_params": {"model": "vertex_ai/meta/muse-ember-1.0", "vertex_project": "unit-project"},
+            },
+        ],
+        fallbacks=[{"primary": ["backup"]}],
+        num_retries=0,
+    )
+    question: Final = {"role": "user", "content": "read the file"}
+    follow_up: Final = {"role": "user", "content": "what was the value?"}
+    thinking: Final = {"type": "thinking", "thinking": "I should read the file", "signature": ""}
+    if surface == "responses":
+        await router.aresponses(
+            model="primary", input=_thread({"type": "reasoning", "id": "rs_1", "summary": _SUMMARY}), store=False
+        )
+    elif surface == "chat":
+        answer: Final = {"role": "assistant", "content": "The value is 42", "thinking_blocks": [thinking]}
+        await router.acompletion(model="primary", messages=[question, answer, follow_up])
+    else:
+        blocks: Final = [thinking, {"type": "text", "text": "The value is 42"}]
+        await router.aanthropic_messages(
+            model="primary",
+            messages=[question, {"role": "assistant", "content": blocks}, follow_up],
+            max_tokens=64,
+        )
+    assert muse.call_count == 1
+    assert "The value is 42" in muse.calls.last.request.content.decode()
